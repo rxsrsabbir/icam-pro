@@ -17,11 +17,11 @@ jobs:
           channel: 'stable'
 
       - name: Create Android Platform Files
-        run: flutter create . --platforms=android
+        run: flutter create . --platforms=android --project-name icam_pro
 
       - name: Set App Name & Permissions
         run: |
-          sed -i 's/android:label="icam"/android:label="i cam X SR"/g' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="icam_pro"/android:label="i cam X SR"/g' android/app/src/main/AndroidManifest.xml
           sed -i '/<application/i <uses-permission android:name="android.permission.CAMERA" />\n<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />' android/app/src/main/AndroidManifest.xml
 
       - name: Generate Custom Logo & Build APK
