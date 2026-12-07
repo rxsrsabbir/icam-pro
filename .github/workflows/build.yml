@@ -24,9 +24,10 @@ jobs:
           sed -i 's/android:label="icam"/android:label="i cam X SR"/g' android/app/src/main/AndroidManifest.xml
           sed -i '/<application/i <uses-permission android:name="android.permission.CAMERA" />\n<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />' android/app/src/main/AndroidManifest.xml
 
-      - name: Get Dependencies & Build APK
+      - name: Generate Custom Logo & Build APK
         run: |
           flutter pub get
+          dart run flutter_launcher_icons
           flutter build apk --debug
 
       - name: Upload APK
