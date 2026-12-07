@@ -27,7 +27,8 @@ jobs:
       - name: Set App Name & Modern Android Permissions
         run: |
           sed -i 's/android:label="icam_pro"/android:label="i cam X SR"/g' android/app/src/main/AndroidManifest.xml
-          sed -i '/<application/i <uses-permission android:name="android.permission.CAMERA" />\n<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />\n<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />' android/app/src/main/AndroidManifest.xml
+          sed -i 's/<manifest xmlns:android="http:\/\/https://android.com\/apk\/res\/android">/<manifest xmlns:android="http:\/\/https://android.com\/apk\/res\/android" xmlns:tools="http:\/\/https://android.com\/tools">/g' android/app/src/main/AndroidManifest.xml
+          sed -i '/<application/i <uses-permission android:name="android.permission.CAMERA" />\n<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />\n<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" tools:replace="android:maxSdkVersion" />' android/app/src/main/AndroidManifest.xml
 
       - name: Generate Custom Logo & Build APK
         run: |
