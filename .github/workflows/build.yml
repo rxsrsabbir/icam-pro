@@ -24,21 +24,8 @@ jobs:
       - name: Create Android Platform Files
         run: flutter create . --platforms=android --project-name icam_pro
 
-      - name: Set App Name & Modern Android Permissions
-        run: |
-          python3 -c '
-          p = "android/app/src/main/AndroidManifest.xml"
-          s = open(p).read()
-          s = s.replace("android:label=\"icam_pro\"", "android:label=\"i cam X SR\"")
-          s = s.replace("<manifest xmlns:android=\"http://android.com\">", "<manifest xmlns:android=\"http://android.com\" xmlns:tools=\"http://android.com\">")
-          perms = """    <uses-permission android:name="android.permission.CAMERA" />
-              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" tools:replace="android:maxSdkVersion" />
-          """
-          s = s.replace("<application", perms + "    <application")
-          open(p, "w").write(s)
-          '
+      - name: Set App Name
+        run: sed -i 's/android:label="icam_pro"/android:label="i cam X SR"/g' android/app/src/main/AndroidManifest.xml
 
       - name: Generate Custom Logo & Build APK
         run: |
