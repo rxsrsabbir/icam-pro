@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:gal/gal.dart';
+import 'package:google_mlkit_selfie_segmentation/google_mlkit_selfie_segmentation.dart';
 import 'package:path_provider/path_provider.dart';
 
 List<CameraDescription> cameras = [];
@@ -93,6 +95,12 @@ class _IPhone26SmoothZoomCameraState extends State<IPhone26SmoothZoomCamera>
   bool _isSettingHardwareZoom = false;
   double _baseScaleZoom = 1.0;
 
+  final SelfieSegmenter _segmenter = SelfieSegmenter(
+    mode: SegmenterMode.single,
+    enableRawSizeMask: true,
+  );
+  bool _isProcessingPortrait = false;
+
   final List<double> fStops = [1.4, 1.8, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0];
   int selectedFStopIndex = 0;
   bool showApertureSlider = true;
@@ -166,6 +174,7 @@ class _IPhone26SmoothZoomCameraState extends State<IPhone26SmoothZoomCamera>
       ]
     },
   ];
+  
 @override
   void initState() {
     super.initState();
@@ -287,33 +296,135 @@ class _IPhone26SmoothZoomCameraState extends State<IPhone26SmoothZoomCamera>
       await controller!.setExposurePoint(offset);
     } catch (_) {}
   }
+  Future<String> _processTrueIPhonePortrait(
+      String rawPath, double blurSigma) async {
+    final inputImage = InputImage.fromFilePath(rawPath);
+    final mask = await _segmenter.processImage(inputImage);
+
+    final bytes = await File(rawPath).readAsBytes();
+    final codec = await ui.instantiateImageCodec(bytes);
+    final frame = await codec.getNextFrame();
+    final ui.Image originalImg = frame.image;
+
+    final int w = originalImg.width;
+    final int h = originalImg.height;
+
+    final recorder = ui.PictureRecorder();
+    final canvas =
+        Canvas(recorder, Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()));
+
+    final List<double> baseMatrix =
+        List<double>.from(iPhoneFilters[selectedFilterIndex]['matrix']);
+    final Paint sharpSubjectPaint = Paint()
+      ..filterQuality = FilterQuality.high
+      ..isAntiAlias = true
+      ..colorFilter = ColorFilter.matrix(baseMatrix);
+
+    if (blurSigma > 0.3) {
+      final Paint blurPaint = Paint()
+        ..imageFilter = ui.ImageFilter.blur(
+            sigmaX: blurSigma * 3.2, sigmaY: blurSigma * 3.2)
+        ..colorFilter = ColorFilter.matrix(baseMatrix);
+      canvas.drawImage(originalImg, Offset.zero, blurPaint);
+    } else {
+      canvas.drawImage(originalImg, Offset.zero, sharpSubjectPaint);
+    }
+
+    if (mask != null && blurSigma > 0.3) {
+      final int mw = mask.width;
+      final int mh = mask.height;
+      final Uint8List rgbaBytes = Uint8List(mw * mh * 4);
+
+      for (int i = 0; i < mw * mh; i++) {
+        double conf = mask.confidences[i];
+        int alpha;
+        if (conf >= 0.22) {
+          alpha = 255;
+        } else if (conf > 0.08) {
+          alpha = ((conf / 0.22) * 255).clamp(0, 255).toInt();
+        } else {
+          alpha = 0;
+        }
+        rgbaBytes[i * 4] = 255;
+        rgbaBytes[i * 4 + 1] = 255;
+        rgbaBytes[i * 4 + 2] = 255;
+        rgbaBytes[i * 4 + 3] = alpha;
+      }
+
+      final Completer<ui.Image> maskCompleter = Completer();
+      ui.decodeImageFromPixels(
+        rgbaBytes,
+        mw,
+        mh,
+        ui.PixelFormat.rgba8888,
+        (ui.Image img) => maskCompleter.complete(img),
+      );
+      final ui.Image maskImg = await maskCompleter.future;
+
+      canvas.saveLayer(
+          Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), Paint());
+      canvas.drawImage(originalImg, Offset.zero, sharpSubjectPaint);
+      canvas.drawImageRect(
+        maskImg,
+        Rect.fromLTWH(0, 0, mw.toDouble(), mh.toDouble()),
+        Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+        Paint()
+          ..filterQuality = FilterQuality.high
+          ..blendMode = BlendMode.dstIn,
+      );
+      canvas.restore();
+    }
+
+    final picture = recorder.endRecording();
+    final ui.Image finalImage = await picture.toImage(w, h);
+    final byteData =
+        await finalImage.toByteData(format: ui.ImageByteFormat.png);
+
+    final dir = await getTemporaryDirectory();
+    final outPath =
+        '${dir.path}/iCam_Portrait_${DateTime.now().millisecondsSinceEpoch}.png';
+    await File(outPath).writeAsBytes(byteData!.buffer.asUint8List());
+    return outPath;
+  }
 
   Future<void> capturePhoto() async {
     if (controller == null ||
         !controller!.value.isInitialized ||
-        isRecording) return;
+        isRecording ||
+        _isProcessingPortrait) return;
 
     try {
-      if (selectedFilterIndex != 0 || isWideMode || currentMode == 'PORTRAIT') {
+      final XFile rawFile = await controller!.takePicture();
+
+      if (currentMode == 'PORTRAIT') {
+        setState(() => _isProcessingPortrait = true);
+        double blurSigma =
+            ((fStops.length - 1 - selectedFStopIndex) / (fStops.length - 1)) *
+                7.5;
+        final String processedPath =
+            await _processTrueIPhonePortrait(rawFile.path, blurSigma);
+        await Gal.putImage(processedPath);
+        setState(() {
+          lastMediaPath = processedPath;
+          _isProcessingPortrait = false;
+        });
+      } else if (selectedFilterIndex != 0 || isWideMode) {
         RenderRepaintBoundary boundary = _previewKey.currentContext!
             .findRenderObject() as RenderRepaintBoundary;
         ui.Image image = await boundary.toImage(pixelRatio: 3.5);
         final byteData =
             await image.toByteData(format: ui.ImageByteFormat.png);
-        final pngBytes = byteData!.buffer.asUint8List();
 
         final dir = await getTemporaryDirectory();
         final filePath =
             '${dir.path}/iCam_${DateTime.now().millisecondsSinceEpoch}.png';
-        final file = File(filePath);
-        await file.writeAsBytes(pngBytes);
+        await File(filePath).writeAsBytes(byteData!.buffer.asUint8List());
 
         await Gal.putImage(filePath);
         setState(() => lastMediaPath = filePath);
       } else {
-        final XFile file = await controller!.takePicture();
-        await Gal.putImage(file.path);
-        setState(() => lastMediaPath = file.path);
+        await Gal.putImage(rawFile.path);
+        setState(() => lastMediaPath = rawFile.path);
       }
 
       if (mounted) {
@@ -324,6 +435,7 @@ class _IPhone26SmoothZoomCameraState extends State<IPhone26SmoothZoomCamera>
         );
       }
     } catch (e) {
+      setState(() => _isProcessingPortrait = false);
       debugPrint("Photo Error: $e");
     }
   }
@@ -375,6 +487,7 @@ class _IPhone26SmoothZoomCameraState extends State<IPhone26SmoothZoomCamera>
 
   @override
   void dispose() {
+    _segmenter.close();
     _zoomAnimController.dispose();
     controller?.dispose();
     super.dispose();
@@ -450,7 +563,8 @@ class _IPhone26SmoothZoomCameraState extends State<IPhone26SmoothZoomCamera>
                                 alignment: Alignment.center,
                                 children: [
                                   CameraPreview(controller!),
-                                  if (isDepthMode && blurStrength > 0.2)
+                                  if (currentMode == 'CINEMATIC' &&
+                                      blurStrength > 0.2)
                                     Positioned.fill(
                                       child: ShaderMask(
                                         shaderCallback: (rect) {
@@ -528,7 +642,7 @@ class _IPhone26SmoothZoomCameraState extends State<IPhone26SmoothZoomCamera>
                                 width: 34,
                                 height: 34,
                                 decoration: BoxDecoration(
-                                  color: flashMode == FlashMode.on
+                                  color: flashMode == FlashMode.torch
                                       ? Colors.amber
                                       : Colors.transparent,
                                   shape: BoxShape.circle,
@@ -591,3 +705,264 @@ class _IPhone26SmoothZoomCameraState extends State<IPhone26SmoothZoomCamera>
                             horizontal: 8, vertical: 4),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (isVideoStyleMode) ...[
+                              GestureDetector(
+                                onTap: () {
+                                  if (isRecording) return;
+                                  setState(() => selectedFps =
+                                      selectedFps == 60 ? 30 : 60);
+                                  initCamera(cameras[selectedCameraIdx]);
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 4),
+                                  child: Text(
+                                    "HD • $selectedFps",
+                                    style: const TextStyle(
+                                      color: Colors.amber,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                  width: 1, height: 16, color: Colors.white24),
+                            ],
+                            GestureDetector(
+                              onTap: () => setState(
+                                  () => showFilterBar = !showFilterBar),
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: showFilterBar
+                                      ? Colors.amber
+                                      : Colors.transparent,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  Icons.filter_vintage_outlined,
+                                  color: showFilterBar
+                                      ? Colors.black
+                                      : Colors.white,
+                                  size: 19,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (showFilterBar)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: LiquidGlassPill(
+                        borderRadius: 22,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 6),
+                        child: SizedBox(
+                          height: 32,
+                          child: ListView.builder(
+                            scrollDirection: Axis.horizontal,
+                            shrinkWrap: true,
+                            itemCount: iPhoneFilters.length,
+                            itemBuilder: (context, index) {
+                              bool selected = selectedFilterIndex == index;
+                              return GestureDetector(
+                                onTap: () =>
+                                    setState(() => selectedFilterIndex = index),
+                                child: Container(
+                                  margin:
+                                      const EdgeInsets.symmetric(horizontal: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: selected
+                                        ? Colors.amber
+                                        : Colors.white10,
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Text(
+                                    iPhoneFilters[index]['name'],
+                                    style: TextStyle(
+                                      color: selected
+                                          ? Colors.black
+                                          : Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding:
+                    const EdgeInsets.only(bottom: 14, left: 16, right: 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isDepthMode && showApertureSlider)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: LiquidGlassPill(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 6),
+                          highlightBorder: true,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                "ƒ ${currentFStop.toStringAsFixed(currentFStop % 1 == 0 ? 0 : 1)}",
+                                style: const TextStyle(
+                                  color: Colors.amber,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              SizedBox(
+                                width: 250,
+                                height: 34,
+                                child: ListView.builder(
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: fStops.length,
+                                  itemBuilder: (context, idx) {
+                                    bool active = selectedFStopIndex == idx;
+                                    return GestureDetector(
+                                      onTap: () => setState(
+                                          () => selectedFStopIndex = idx),
+                                      child: Container(
+                                        width: 38,
+                                        alignment: Alignment.center,
+                                        child: Column(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Container(
+                                              width: active ? 2.5 : 1.5,
+                                              height: active ? 14 : 8,
+                                              color: active
+                                                  ? Colors.amber
+                                                  : Colors.white54,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              fStops[idx].toStringAsFixed(
+                                                  fStops[idx] % 1 == 0 ? 0 : 1),
+                                              style: TextStyle(
+                                                color: active
+                                                    ? Colors.amber
+                                                    : Colors.white60,
+                                                fontSize: 9,
+                                                fontWeight: active
+                                                    ? FontWeight.bold
+                                                    : FontWeight.normal,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    SizedBox(
+                      width: 230,
+                      height: 26,
+                      child: Slider(
+                        value: currentZoom.clamp(1.0, activeMaxZoom),
+                        min: 1.0,
+                        max: activeMaxZoom,
+                        activeColor: Colors.amber,
+                        inactiveColor: Colors.white30,
+                        onChanged: (val) => directSmoothZoom(val),
+                      ),
+                    ),
+                    LiquidGlassPill(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: modes.map((mode) {
+                          bool isSelected = currentMode == mode;
+                          return GestureDetector(
+                            onTap: () => switchMode(mode),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 200),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? Colors.white.withOpacity(0.18)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Text(
+                                mode,
+                                style: TextStyle(
+                                  color: isSelected
+                                      ? Colors.amber
+                                      : Colors.white70,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.8,
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _zoomChip(String label, bool isSelected, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        margin: const EdgeInsets.symmetric(horizontal: 3),
+        width: 36,
+        height: 36,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.white.withOpacity(0.22) : Colors.transparent,
+          shape: BoxShape.circle,
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: isSelected ? Colors.amber : Colors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      ),
+    );
+  }
+}
