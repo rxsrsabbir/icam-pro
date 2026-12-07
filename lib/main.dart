@@ -630,28 +630,12 @@ class _IOS26LiquidGlassCameraState extends State<IOS26LiquidGlassCamera>
                 builder: (context, constraints) {
                   return GestureDetector(
                     onTapDown: (d) => onTapFocus(d, constraints),
-                    onVerticalDragEnd: (d) {
-                      if (d.primaryVelocity != null &&
-                          d.primaryVelocity! > 300) {
-                        setState(() => showGlassMenu = true);
-                      } else if (d.primaryVelocity != null &&
-                          d.primaryVelocity! < -300) {
-                        setState(() => showGlassMenu = false);
-                      }
-                    },
+                    
                     onScaleStart: (_) => _baseScaleZoom = currentZoom,
                     onScaleUpdate: (d) {
                       if (d.scale != 1.0) directZoom(_baseScaleZoom * d.scale);
                     },
-                    onHorizontalDragEnd: (d) {
-                      if (d.primaryVelocity == null) return;
-                      int idx = modes.indexOf(currentMode);
-                      if (d.primaryVelocity! < -250 && idx < modes.length - 1) {
-                        switchMode(modes[idx + 1]);
-                      } else if (d.primaryVelocity! > 250 && idx > 0) {
-                        switchMode(modes[idx - 1]);
-                      }
-                    },
+                    
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
